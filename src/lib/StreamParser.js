@@ -6,8 +6,17 @@
 
 var OPEN_TAG = "<think>";
 var CLOSE_TAG = "</think>";
-var NARRATE_OPEN = "<narrate>";
-var NARRATE_CLOSE = "</narrate>";
+
+// Narration status line. The prompt asks for <narrate>…</narrate>, but
+// models drift from the exact spelling, and a block the router does not
+// recognize is not merely un-routed: its tags render as raw text in the
+// answer (observed: a model writing <arrator>). Accept the family — and
+// case variants — so a drifted status line still reaches the status row.
+var NARRATE_OPENS = ["<narrate>", "<narrator>", "<narration>", "<arrator>"];
+var NARRATE_CLOSES = ["</narrate>", "</narrator>", "</narration>", "</arrator>"];
+// Tags that may open or close a block from outside one, and the ones a
+// narration line can still receive while it is open.
+var OUTSIDE_TAGS = [OPEN_TAG].concat(NARRATE_OPENS, NARRATE_CLOSES);
 
 // Split a raw stdout chunk into complete lines, carrying any partial
 // line across reads. CRLF tolerated; blank lines dropped.
@@ -292,18 +301,47 @@ function parseOllamaDelta(jsonPart) {
     return out;
 }
 
-function couldStartTag(tail, tag) {
-    return tail.length < tag.length && tag.indexOf(tail) === 0;
+// Does `tag` start at `i`? Char-by-char on the lowercased input: an
+// indexOf here would scan to the end of the chunk on every miss, and a
+// long line with many "<" would pay for it repeatedly.
+function tagStartsAt(lower, i, tag) {
+    if (i + tag.length > lower.length) return false;
+    for (var k = 0; k < tag.length; k++)
+        if (lower[i + k] !== tag[k]) return false;
+    return true;
+}
+
+// Length of the tag starting at `i`, or 0. `lower` is the already
+// lowercased input, so a capitalized spelling routes the same way.
+function matchTagAt(lower, i, tags) {
+    for (var t = 0; t < tags.length; t++)
+        if (tagStartsAt(lower, i, tags[t])) return tags[t].length;
+    return 0;
+}
+
+// Could the text from `i` be the beginning of one of `tags` (a tag split
+// across chunks)? Only the remaining chars are compared, and only when
+// they are shorter than the tag.
+function couldStartAnyTag(lower, i, tags) {
+    for (var t = 0; t < tags.length; t++) {
+        var tag = tags[t];
+        if (i + tag.length <= lower.length) continue;   // full tag already tried
+        if (tag.indexOf(lower.substring(i)) === 0) return true;
+    }
+    return false;
 }
 
 // Route streamed text into content, thinking, or narration, tracking the
-// <think> and <narrate> tags that may be split across chunks. Newlines
-// directly after a tag are stripped. A <narrate> block is one status line:
-// it ends at its close tag OR at a newline, and the line carries its "\n"
-// terminator so the sink can tell one status line from the next. A stray
-// </narrate> is dropped, and narrate tags inside a thinking block are
-// stripped without nesting — that text stays thinking. tagBuffer/state are
-// carried between calls; state is "", "think" or "narrate".
+// <think> and narration tags that may be split across chunks. Narration
+// accepts the spelling family in NARRATE_OPENS (case-insensitive): the
+// prompt asks for <narrate>, but a near-miss name must not be rendered as
+// answer text. Newlines directly after a tag are stripped. A narration
+// block is one status line: it ends at its close tag OR at a newline, and
+// the line carries its "\n" terminator so the sink can tell one status
+// line from the next. A stray narration close is dropped, and narration
+// tags inside a thinking block are stripped without nesting — that text
+// stays thinking. tagBuffer/state are carried between calls; state is "",
+// "think" or "narrate".
 
 function routeStreamTags(text, tagBuffer, state) {
     var res = {
@@ -345,32 +383,34 @@ function routeStreamTags(text, tagBuffer, state) {
 
     var plain = "";
     var i = 0;
+    var lower = input.toLowerCase();
     while (i < input.length) {
         if (input[i] === "<") {
-            var rest = input.substring(i);
-            if (rest.indexOf(NARRATE_OPEN) === 0) {
+            var narrOpen = matchTagAt(lower, i, NARRATE_OPENS);
+            if (narrOpen > 0) {
                 emit(plain); plain = "";
                 if (res.state !== "think") {
                     res.state = "narrate";
                     openedHere = true;
                 }
-                i = afterTag(i + NARRATE_OPEN.length);
+                i = afterTag(i + narrOpen);
                 continue;
             }
-            if (rest.indexOf(NARRATE_CLOSE) === 0) {
+            var narrClose = matchTagAt(lower, i, NARRATE_CLOSES);
+            if (narrClose > 0) {
                 if (res.state === "narrate") closeNarration();
                 else { emit(plain); plain = ""; }
-                i = afterTag(i + NARRATE_CLOSE.length);
+                i = afterTag(i + narrClose);
                 continue;
             }
-            if (res.state !== "think" && rest.indexOf(OPEN_TAG) === 0) {
+            if (res.state !== "think" && tagStartsAt(lower, i, OPEN_TAG)) {
                 emit(plain); plain = "";
                 res.state = "think";
                 emitted = false; openedHere = false;
                 i = afterTag(i + OPEN_TAG.length);
                 continue;
             }
-            if (res.state === "think" && rest.indexOf(CLOSE_TAG) === 0) {
+            if (res.state === "think" && tagStartsAt(lower, i, CLOSE_TAG)) {
                 emit(plain); plain = "";
                 res.state = "";
                 emitted = false; openedHere = false;
@@ -380,14 +420,12 @@ function routeStreamTags(text, tagBuffer, state) {
             // Not a full tag — might be a tag split across chunks. Only the
             // tags this state can still receive are worth holding back.
             var candidates = res.state === "think" ? [CLOSE_TAG]
-                : res.state === "narrate" ? [NARRATE_CLOSE]
-                : [OPEN_TAG, NARRATE_OPEN, NARRATE_CLOSE];
-            for (var c = 0; c < candidates.length; c++) {
-                if (couldStartTag(rest, candidates[c])) {
-                    emit(plain); plain = "";
-                    res.tagBuffer = rest;
-                    return res;
-                }
+                : res.state === "narrate" ? NARRATE_CLOSES
+                : OUTSIDE_TAGS;
+            if (couldStartAnyTag(lower, i, candidates)) {
+                emit(plain); plain = "";
+                res.tagBuffer = input.substring(i);
+                return res;
             }
         }
         // The newline is the narration line's terminator.
