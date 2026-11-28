@@ -1,8 +1,10 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Quickshell
 import qs.Common
 import qs.DCommon.Widgets
+import qs.Modals.FileBrowser
 import qs.Widgets
 
 Item {
@@ -447,6 +449,38 @@ Item {
             service: chat.service
         }
 
+        // Inline-save result: one line, same slot, self-clearing on the
+        // service's timer. It reports the path the user chose, so it is
+        // worth reading once; nothing else needs to persist it.
+        RowLayout {
+            id: saveHintRow
+            Layout.fillWidth: true
+            visible: chat.service ? chat.service.saveHint.length > 0 : false
+            spacing: 7
+
+            readonly property bool failed: chat.service
+                ? chat.service.saveHint.indexOf("Couldn't") === 0 : false
+
+            DIcon {
+                name: saveHintRow.failed ? "error" : "check"
+                size: 14
+                color: saveHintRow.failed ? Theme.error : Theme.primary
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: chat.service ? chat.service.saveHint : ""
+                color: saveHintRow.failed
+                    ? Theme.error : Theme.surfaceVariantText
+                font.pixelSize: 12
+                elide: Text.ElideMiddle
+            }
+        }
+
+        // The save picker and its driver live at the root of this file,
+        // outside the layout: a LazyLoader inside a ColumnLayout would add
+        // spacing even while idle.
+
         ChatComposer {
             id: composer
             Layout.fillWidth: true
@@ -718,6 +752,51 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 service: chat.service
                 z: 2
+            }
+        }
+    }
+
+    // The save picker: DMS's native browser (QtQuick.Dialogs aborts the
+    // whole Quickshell process here). It owns the directory, the final
+    // name and the overwrite confirm, so the service only ever writes
+    // what the user settled on. Root-level, outside the ColumnLayout: a
+    // LazyLoader in a layout would spend spacing even while idle.
+    LazyLoader {
+        id: saveBrowserLoader
+        active: false
+
+        FileBrowserSurfaceModal {
+            browserTitle: "Save file"
+            browserType: "nexus_save"
+            saveMode: true
+            defaultFileName: chat.service && chat.service.pendingSave
+                ? String(chat.service.pendingSave.name) : "snippet.txt"
+
+            onFileSelected: path => {
+                var p = String(path).replace(/^file:\/\//, "");
+                try { p = decodeURIComponent(p); }
+                catch (e) { /* literal % in the name — keep raw */ }
+                if (chat.service) chat.service.completeFileSave(p);
+            }
+            onRejected: {
+                if (chat.service) chat.service.cancelFileSave();
+            }
+            onDialogClosed: saveBrowserLoader.active = false
+        }
+    }
+
+    Connections {
+        target: chat.service
+        // The request lives on the service; this is the only place that
+        // knows about the picker. Same open-by-loader pattern as the
+        // composer's image browser.
+        function onPendingSaveChanged() {
+            var req = chat.service ? chat.service.pendingSave : null;
+            if (req) {
+                saveBrowserLoader.active = true;
+                if (saveBrowserLoader.item) saveBrowserLoader.item.open();
+            } else if (saveBrowserLoader.item) {
+                saveBrowserLoader.item.close();
             }
         }
     }

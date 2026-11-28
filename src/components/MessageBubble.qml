@@ -12,6 +12,7 @@ import "../lib/TextReveal.js" as TextReveal
 import "../lib/ModelIcons.js" as ModelIcons
 import "../lib/NativeToolMeta.js" as NativeToolMeta
 import "../lib/ActivityModel.js" as ActivityModel
+import "../lib/FileSave.js" as FileSave
 
 Rectangle {
     id: bubble
@@ -1080,11 +1081,20 @@ Rectangle {
                                 }
                             }
 
+                            // The model's filename when the fence carried
+                            // one — that is the file this block is — else
+                            // the language label.
                             Text {
-                                visible: codeRect.seg && codeRect.seg.lang.length > 0
-                                text: codeRect.seg ? codeRect.seg.lang : ""
+                                readonly property string label: codeRect.seg
+                                    ? (FileSave.safeBaseName(codeRect.seg.name)
+                                       || codeRect.seg.lang)
+                                    : ""
+                                visible: label.length > 0
+                                text: label
                                 color: Theme.surfaceVariantText
                                 font.pixelSize: 13
+                                elide: Text.ElideMiddle
+                                Layout.maximumWidth: 360
                             }
                         }
 
@@ -1094,6 +1104,19 @@ Rectangle {
                         }
                         TapHandler {
                             onTapped: codeRect.collapsed = !codeRect.collapsed
+                        }
+                    }
+
+                    // Save the block as a file. Hidden while the turn is
+                    // still streaming (the code isn't finished) and for an
+                    // empty block (nothing to write).
+                    HoverIcon {
+                        visible: !bubble.isStreaming && codeRect.rawCode.length > 0
+                        iconName: "save"
+                        iconColor: Theme.surfaceVariantText
+                        onClicked: {
+                            if (bubble.service)
+                                bubble.service.requestFileSave(codeRect.seg);
                         }
                     }
 

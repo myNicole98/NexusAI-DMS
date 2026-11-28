@@ -16,6 +16,98 @@ function safeUrl(url) {
     return /^https?:\/\//i.test(u) ? u : "";
 }
 
+// ── Fence info line ────────────────────────────────────────────────
+// A fence's info line carries the language, and models routinely add the
+// file they mean the block to become: "python main.py", "python:notes.md",
+// "file=x.json", or just "main.py". Parsing it gives the harness a
+// filename to pre-fill the save picker without inventing a new markup
+// vocabulary (which is exactly the tag-spelling drift class we hit with
+// narration). Anything unrecognised stays a language token.
+
+// key=value forms a model may use for the name.
+var NAME_KEYS = /^(?:path|file|filename|name|title)\s*=\s*(.+)$/i;
+// Extension-bearing build files that name themselves.
+var KNOWN_NAMES = { dockerfile: 1, makefile: 1, procfile: 1, rakefile: 1,
+                    gemfile: 1, justfile: 1, cmakelists: 1 };
+// Extension → highlighter language. "" means "no highlighting"; an
+// unmapped extension passes through, which the highlighter escapes plainly.
+var EXT_LANG = { py: "python", pyw: "python", js: "js", mjs: "js", cjs: "js",
+                 ts: "ts", jsx: "js", tsx: "ts", json: "json",
+                 html: "html", htm: "html", css: "css", xml: "xml",
+                 svg: "svg", sh: "bash", bash: "bash", zsh: "bash",
+                 md: "markdown", markdown: "markdown", rs: "rust",
+                 go: "go", c: "c", h: "c", cpp: "cpp", cc: "cpp",
+                 hpp: "cpp", txt: "", text: "" };
+
+// The extension of a base name: "" for a dotfile (".env" has no
+// extension — its name IS the thing) and for anything with no dot.
+function extensionOf(name) {
+    var base = String(name || "").split(/[\\/]/).pop();
+    var dot = base.lastIndexOf(".");
+    if (dot <= 0 || dot === base.length - 1) return "";
+    return base.slice(dot + 1).toLowerCase();
+}
+
+// Does this token look like a file rather than a language? A language
+// token with a dot essentially doesn't exist in practice, so a dotted
+// token is a name.
+function looksLikeFile(token) {
+    if (!token) return false;
+    if (KNOWN_NAMES[token.toLowerCase()]) return true;
+    var base = token.split(/[\\/]/).pop();
+    var dot = base.lastIndexOf(".");
+    if (dot < 0) return false;
+    if (dot === 0) return base.length > 1;      // .env, .gitignore
+    return /^[A-Za-z0-9]{1,8}$/.test(base.slice(dot + 1));
+}
+
+function stripQuotes(s) {
+    return String(s).replace(/^["'`]/, "").replace(/["'`]$/, "");
+}
+
+// info → { lang, name }. `name` is the raw token (a path stays a path —
+// FileSave reduces it to a base name); `lang` is what to highlight with,
+// derived from the name's extension when the model gave no language.
+function parseFenceInfo(info) {
+    var raw = String(info === undefined || info === null ? "" : info).trim();
+    if (!raw) return { lang: "", name: "" };
+
+    var lang = "";
+    var name = "";
+    var tokens = raw.split(/\s+/);
+    for (var i = 0; i < tokens.length; i++) {
+        var t = tokens[i];
+
+        var kv = NAME_KEYS.exec(t);
+        if (kv) {
+            var v = stripQuotes(kv[1]);
+            if (v && !name) name = v;
+            continue;
+        }
+
+        // "lang:path" / "lang:name"
+        var colon = /^([A-Za-z0-9_+-]+):(.+)$/.exec(t);
+        if (colon && looksLikeFile(colon[2])) {
+            if (!lang) lang = colon[1].toLowerCase();
+            if (!name) name = colon[2];
+            continue;
+        }
+
+        if (looksLikeFile(t)) {
+            if (!name) name = t;
+            continue;
+        }
+
+        if (!lang) lang = t.toLowerCase();
+    }
+
+    if (!lang && name) {
+        var ext = extensionOf(name);
+        lang = ext ? (EXT_LANG[ext] !== undefined ? EXT_LANG[ext] : ext) : "";
+    }
+    return { lang: lang, name: name };
+}
+
 // Split message text into text / code segments for the bubble
 // renderer. Mirrors markdownToHtml's fenced-block grammar exactly
 // (including mid-stream unterminated fences) so both render paths
@@ -32,9 +124,11 @@ function splitCodeSegments(text) {
             var between = text.substring(last, m.index);
             if (between.length > 0) segs.push({ type: "text", text: between });
         }
+        var info = parseFenceInfo(m[1]);
         segs.push({
             type: "code",
-            lang: m[1].trim(),
+            lang: info.lang,
+            name: info.name,
             code: m[2].replace(/\n$/, "")
         });
         last = m.index + m[0].length;
@@ -121,16 +215,18 @@ function markdownToHtml(text, colors, highlightFn, hoverUrl) {
     //    content never sees inline formatting. An unterminated fence
     //    (mid-stream) still captures to end-of-text.
     var blocks = [];
-    var src = text.replace(/```([^\n`]*)\n([\s\S]*?)(?:```|$)/g, function (_, lang, code) {
-        var language = lang.trim();
+    var src = text.replace(/```([^\n`]*)\n([\s\S]*?)(?:```|$)/g, function (_, info, code) {
+        var fence = parseFenceInfo(info);
+        var language = fence.lang;
+        var label = fence.name || language;
         var rendered;
         if (language && highlightFn)
             rendered = highlightFn(code.replace(/\n$/, ""), language);
         else
             rendered = escapeHtml(code.replace(/\n$/, ""));
-        var html = (language
+        var html = (label
             ? '<div style="font-family: monospace; font-size: small; opacity: 0.7; margin: 4px 0 0 4px;">' +
-              escapeHtml(language) + "</div>"
+              escapeHtml(label) + "</div>"
             : "") +
             '<pre style="background-color: ' +
             ((colors && colors.codeBg) || "rgba(128,128,128,0.14)") +

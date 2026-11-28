@@ -47,3 +47,26 @@ function narrationInstruction() {
         + "Those tags are reserved for status: never put answer text, code, or\n"
         + "reasoning inside them, and do not use them inside code blocks.";
 }
+
+// The harness offers to save any code block as a file, taking the name from
+// the fence info line. Appended to every request — it is ~25 tokens and
+// only changes behaviour when the model means a file, which is exactly when
+// a bare language leaves the user typing the name into a picker.
+function fileNamingInstruction() {
+    return "If a code block is a file the user should save, put that file's name on\n"
+        + "the opening fence line after the language (```python main.py). Blocks\n"
+        + "that are only illustrations stay language-only.";
+}
+
+// The system prompt as it should reach the provider: the user's own text
+// plus the harness conventions. File naming is always live (saving a block
+// is a rendering capability, not a tool); narration only while tools are,
+// since a tool-free turn has nothing to report on.
+function withHarnessNotes(systemPrompt, toolsLive) {
+    var parts = [];
+    var base = String(systemPrompt || "");
+    if (base) parts.push(base);
+    if (toolsLive) parts.push(narrationInstruction());
+    parts.push(fileNamingInstruction());
+    return parts.join("\n\n");
+}

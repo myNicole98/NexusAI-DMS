@@ -11,6 +11,7 @@ import "../lib/McpTools.js" as McpTools
 import "../lib/WebTools.js" as WebTools
 import "../lib/ShellTools.js" as ShellTools
 import "../lib/FileTools.js" as FileTools
+import "../lib/FileSave.js" as FileSave
 import "../lib/ToolLogModel.js" as ToolLogModel
 import "../lib/ContextWindows.js" as ContextWindows
 import "../lib/ChatHistory.js" as ChatHistory
@@ -144,6 +145,14 @@ Item {
     // {callId, kind, command, cwd, paths, folder} while the user is
     // being asked; null otherwise.
     property var pendingApproval: null
+
+    // ── Inline file save ──────────────────────────────────────────
+    // A harness capability, not a tool: the user clicking save on a code
+    // block IS the request, and the file browser is the consent step.
+    // {name, content} while the path is being chosen; null otherwise.
+    property var pendingSave: null
+    // One-line result row above the composer (saved / refused / failed).
+    property string saveHint: ""
 
     property bool modelsRefreshing: false
 
@@ -1256,7 +1265,57 @@ Item {
 
     function _abortNativeTools() {
         pendingApproval = null;
+        // A save request belongs to the conversation it came from; never
+        // leave a picker primed against a chat that is being swapped out.
+        pendingSave = null;
         nativeTools.abortAll();
+    }
+
+    // ── Inline file save ──────────────────────────────────────────
+    // A code segment from the bubble ({lang, name, code}). The name comes
+    // from FileSave: the model's when the fence carried one, else a
+    // derived snippet name. Second click replaces the pending request.
+    function requestFileSave(seg) {
+        var code = seg && seg.code !== undefined ? String(seg.code) : "";
+        if (code.length === 0) {
+            _showSaveHint("Nothing to save — that block is empty.");
+            return;
+        }
+        pendingSave = {
+            name: FileSave.saveNameFor(seg),
+            content: FileSave.fileText(code)
+        };
+    }
+
+    // The browser has settled on a path: write it. Clearing pendingSave
+    // first means the modal's close/reject path cannot cancel this save.
+    function completeFileSave(target) {
+        var req = pendingSave;
+        pendingSave = null;
+        var path = String(target || "");
+        if (!req || path.length === 0) return;
+        // Re-setting the path starts a fresh job (Notepad's pattern): the
+        // same path twice in a row must not be a no-op.
+        saveFileView.path = "";
+        saveFileView.path = path;
+        saveFileView.setText(req.content);
+    }
+
+    // The user walked away from the picker: nothing was written.
+    function cancelFileSave() {
+        pendingSave = null;
+    }
+
+    function _showSaveHint(msg) {
+        saveHint = String(msg || "");
+        saveHintTimer.restart();
+    }
+
+    function _saveErrorText(err) {
+        if (err === FileViewError.PermissionDenied) return "permission denied";
+        if (err === FileViewError.NotAFile) return "that path is not a file";
+        if (err === FileViewError.FileNotFound) return "the folder is gone";
+        return "the write failed";
     }
 
     // Abandon an in-progress edit; the bubble un-fades and the
@@ -1670,6 +1729,28 @@ Item {
         onTriggered: root.ponderingText = root.pickPondering()
     }
 
+    // The one writer for inline saves. Atomic: it lands as a temp file +
+    // rename, so a failed write never truncates what was already there.
+    FileView {
+        id: saveFileView
+        path: ""
+        preload: false
+        blockWrites: true
+        atomicWrites: true
+        printErrors: false
+
+        onSaved: root._showSaveHint(FileSave.savedMessage(saveFileView.path))
+        onSaveFailed: (error) => {
+            root._showSaveHint("Couldn't save — " + root._saveErrorText(error));
+        }
+    }
+
+    Timer {
+        id: saveHintTimer
+        interval: 4000
+        onTriggered: root.saveHint = ""
+    }
+
     function _msg(role, content, state) {
         return {
             id: _nextId(), role: role, content: content, thinking: "",
@@ -1685,13 +1766,13 @@ Item {
         };
     }    function _nextId() { return "m" + (++_idCounter); }
 
-    // The personality prompt, plus the status-line convention whenever
-    // tools are live: the activity row has nothing to say on a turn that
-    // can't call anything, so the instruction rides only real requests.
+    // The personality prompt plus the harness conventions. File naming is
+    // always on (saving a block works with no tools at all); narration only
+    // when tools are live — a turn that can't call anything has no status
+    // to report.
     function effectiveSystemPrompt() {
-        if (getChatTools().length === 0) return systemPrompt;
-        var ins = PromptPresets.narrationInstruction();
-        return systemPrompt ? systemPrompt + "\n\n" + ins : ins;
+        return PromptPresets.withHarnessNotes(systemPrompt,
+                                              getChatTools().length > 0);
     }
 
     function _historyForRequest() {
