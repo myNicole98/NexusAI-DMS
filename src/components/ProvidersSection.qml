@@ -687,6 +687,7 @@ Item {
                         }
 
                         DTextField {
+                            id: apiKeyField
                             Layout.fillWidth: true
                             labelText: "API key"
                             placeholderText: block.envVarName
@@ -694,9 +695,17 @@ Item {
                                 ? (root.service.sessionKeys[block.pid] || "") : ""
                             echoMode: passwordVisible ? TextInput.Normal : TextInput.Password
                             showPasswordToggle: true
+                            // Draft on every keystroke: a models refresh
+                            // rebuilds this card (providers array
+                            // reassignment) before editingFinished can
+                            // fire, and the fresh field would rebind to
+                            // an empty key. The draft keeps it in the
+                            // service; the commit below persists it.
+                            onTextEdited: if (root.service && block.pid.length > 0)
+                                root.service.setSessionKeyDraft(block.pid, text)
                             onEditingFinished: if (root.service && block.pid.length > 0
                                 && text.length > 0
-                                && text !== (root.service.sessionKeys && root.service.sessionKeys[block.pid] ? String(root.service.sessionKeys[block.pid]) : "")) {
+                                && root.service.isKeyDirty(block.pid)) {
                                 root.service.setInstanceKey(block.pid, text);
                                 root.service.refreshModels(block.pid);
                             }
@@ -731,8 +740,16 @@ Item {
                                 iconName: "refresh"
                                 buttonHeight: 36
                                 enabled: root.service && !root.service.modelsRefreshing
-                                onClicked: if (root.service && block.pid.length > 0)
-                                    root.service.refreshModels(block.pid)
+                                onClicked: if (root.service && block.pid.length > 0) {
+                                    // Commit a typed key before the fetch:
+                                    // clicking a button does not blur the
+                                    // field (no editingFinished), and the
+                                    // result rebuilds this card.
+                                    if (apiKeyField.text.length > 0
+                                        && root.service.isKeyDirty(block.pid))
+                                        root.service.setInstanceKey(block.pid, apiKeyField.text);
+                                    root.service.refreshModels(block.pid);
+                                }
                             }
 
                             Item { Layout.fillWidth: true }

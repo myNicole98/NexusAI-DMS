@@ -26,6 +26,9 @@ Item {
     property ListModel messagesModel: ListModel {}
     readonly property int messageCount: messagesModel.count
     property int _idCounter: 0
+    // Per-chat OpenCode session id when history is off (no activeChatId).
+    // Never persisted; reset whenever the chat view starts a new chat.
+    property string _ephemeralSessionId: ""
     property alias isStreaming: streaming.isStreaming
 
     // ── Chat history (opt-in) ─────────────────────────────────────
@@ -64,6 +67,10 @@ Item {
     }
     property var pinnedModels: []            // persisted as JSON "pinnedModels"; items {providerId, model}
     property var sessionKeys: ({})           // per-instance keys, memory only, never persisted here
+    // Ids whose API key was typed but not yet committed to the keyring
+    // (the draft already lives in sessionKeys, so string equality can't
+    // tell a draft from a stored key). See setSessionKeyDraft.
+    property var keyDirty: ({})
     // Per-instance keyring store failures (account → message); absent
     // means no failure. Cleared on the next setInstanceKey attempt.
     property var keyMessages: ({})
@@ -497,6 +504,36 @@ Item {
             else keyring.clearKey(id);
         }
         _setSessionKey(id, k);
+        _setKeyDirty(id, false);
+    }
+
+    // In-flight API-key edit (called per keystroke from the field):
+    // memory only, no keyring write. Keeps a typed key across the
+    // provider-list rebuild a models refresh triggers — the Repeater is
+    // torn down before editingFinished can run, which used to drop the
+    // key and 401 the next chat. Empty input is ignored: clearing the
+    // field still requires the explicit commit path.
+    function setSessionKeyDraft(id, key) {
+        var k = Providers.sanitizeApiKey(key);
+        if (!id || !k) return;
+        _setKeyMessage(id, "");
+        _setSessionKey(id, k);
+        _setKeyDirty(id, true);
+    }
+
+    // True while a typed key has not reached the keyring yet. The draft
+    // already equals sessionKeys, so string comparison cannot tell them
+    // apart — the commit path must use this flag.
+    function isKeyDirty(id) {
+        return !!(keyDirty && keyDirty[id]);
+    }
+
+    function _setKeyDirty(id, dirty) {
+        var m = {};
+        for (var k in keyDirty) m[k] = keyDirty[k];
+        if (dirty) m[id] = true;
+        else delete m[id];
+        keyDirty = m;
     }
 
     function _setSessionKey(id, k) {
@@ -1477,6 +1514,7 @@ Item {
         editingMessageId = "";
         messagesModel.clear();
         activeChatId = "";
+        _ephemeralSessionId = "";
         saveSetting("activeChatId", "");
         lastUsage = null;
         placeholder = pickPlaceholder();
@@ -1514,6 +1552,7 @@ Item {
         chats = list;
         if (activeChatId === id) {
             activeChatId = "";
+            _ephemeralSessionId = "";
             saveSetting("activeChatId", "");
             messagesModel.clear();
             lastUsage = null;
@@ -1525,6 +1564,7 @@ Item {
         chats = [];
         if (isStreaming) streaming.reset();
         activeChatId = "";
+        _ephemeralSessionId = "";
         saveSetting("activeChatId", "");
         editingMessageId = "";
         messagesModel.clear();
@@ -1586,6 +1626,7 @@ Item {
             // no title). Still small, but enough room for a 3-6 word line.
             maxTokens: 96,
             timeoutSeconds: 30,
+            sessionId: sessionIdForChat(),
             stream: false
         });
         if (!req) return;
@@ -1792,6 +1833,15 @@ Item {
         return out;
     }
 
+    // Stable per-conversation id for gateways that route by session
+    // (OpenCode Go): the persisted chat id, else a per-chat random id
+    // when history is off. Tool rounds and title generation reuse it.
+    function sessionIdForChat() {
+        if (activeChatId !== "") return Providers.sessionIdFor(activeChatId);
+        if (_ephemeralSessionId === "") _ephemeralSessionId = Providers.newSessionId();
+        return _ephemeralSessionId;
+    }
+
     function _request(streamId) {
         var inst = activeInstance;
         if (!inst || !activeModel) {
@@ -1834,6 +1884,7 @@ Item {
             maxTokens: useMaxTokens ? maxTokens : 0,
             numCtx: (activeIsOllama && useContextWindow) ? numCtx : 0,
             timeoutSeconds: timeoutSeconds,
+            sessionId: sessionIdForChat(),
             envLookup: function (name) { return Quickshell.env(name); }
         });
         if (!req) {

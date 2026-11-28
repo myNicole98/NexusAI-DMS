@@ -17,6 +17,7 @@ var REGISTRY = {
     groq:     { name: "Groq",      format: "openai",    baseUrl: "https://api.groq.com/openai/v1",            envVar: "GROQ_API_KEY",      needsKey: true },
     deepseek: { name: "DeepSeek",  format: "openai",    baseUrl: "https://api.deepseek.com/v1",               envVar: "DEEPSEEK_API_KEY",  needsKey: true },
     openrouter: { name: "OpenRouter", format: "openai",  baseUrl: "https://openrouter.ai/api/v1",              envVar: "OPENROUTER_API_KEY", needsKey: true },
+    "opencode-go": { name: "OpenCode Go", format: "openai", baseUrl: "https://opencode.ai/inference/go", envVar: "OPENCODE_API_KEY", needsKey: true },
     perplexity: { name: "Perplexity", format: "openai",  baseUrl: "https://api.perplexity.ai",                 envVar: "PERPLEXITY_API_KEY", needsKey: true },
     zai:      { name: "Z.ai",      format: "openai",    baseUrl: "https://api.z.ai/api/paas/v4",              envVar: "ZAI_API_KEY",       needsKey: true },
     moonshot: { name: "Moonshot",  format: "openai",    baseUrl: "https://api.moonshot.ai/v1",                envVar: "MOONSHOT_API_KEY",  needsKey: true },
@@ -26,8 +27,8 @@ var REGISTRY = {
 };
 
 var REGISTRY_TYPES = ["openai", "claude", "google", "groq", "deepseek",
-                      "openrouter", "perplexity", "zai", "moonshot", "ollama",
-                      "lmstudio", "custom"];
+                      "openrouter", "opencode-go", "perplexity", "zai",
+                      "moonshot", "ollama", "lmstudio", "custom"];
 
 function normalizeBaseUrl(url) {
     if (typeof url !== "string") return "";
@@ -97,6 +98,37 @@ function chatUrl(baseUrl) {
 }
 
 function noEnv() { return ""; }
+
+// Client identity for gateways that ask for one (OpenCode Go). Bump
+// with plugin.json — the test suite pins the two together.
+var CLIENT_UA = "nexus-ai/5.0.2";
+
+// True for opencode.ai and its subdomains only. Ports are ignored;
+// suffix lookalikes (notopencode.ai, opencode.ai.evil.com) are not.
+function isOpencodeHost(baseUrl) {
+    var base = normalizeBaseUrl(baseUrl);
+    if (!base) return false;
+    var m = /^https?:\/\/([^\/]+)/.exec(base);
+    if (!m) return false;
+    var host = m[1].toLowerCase();
+    var colon = host.indexOf(":");
+    if (colon >= 0) host = host.substring(0, colon);
+    return host === "opencode.ai"
+        || host.lastIndexOf(".opencode.ai") === host.length - 12;
+}
+
+// Stable per-conversation session id: "nexus_<sanitized chat id>".
+// Empty when the caller has no chat id (it then supplies newSessionId).
+function sessionIdFor(chatId) {
+    var c = String(chatId || "").replace(/[^A-Za-z0-9_.-]/g, "").substring(0, 64);
+    return c ? "nexus_" + c : "";
+}
+
+// Per-run id for chats with no stored id (history off / fresh chat).
+function newSessionId() {
+    return "nexus_" + Date.now().toString(36)
+         + Math.random().toString(36).slice(2, 10);
+}
 
 // Wire format for an instance: explicit instance.format wins, else the
 // registry entry for its type, else openai.
@@ -425,6 +457,7 @@ function buildChatRequest(instance, opts) {
         : buildApiPayload(instance, opts);
     if (opts.tools && opts.tools.length > 0) payload.tools = opts.tools;
     var key = resolveInstanceKey(instance, opts.sessionKey, opts.envLookup || noEnv);
+    var opencode = isOpencodeHost(base);
 
     var url;
     var body;
@@ -659,6 +692,12 @@ function buildChatRequest(instance, opts) {
         config += 'header = "Authorization: Bearer ' + escapeCurlConfig(key) + '"\n';
     }
 
+    if (opencode) {
+        config += 'header = "User-Agent: ' + escapeCurlConfig(CLIENT_UA) + '"\n';
+        var sid = sanitizeApiKey(opts.sessionId || "");
+        if (sid) config += 'header = "x-opencode-session: ' + escapeCurlConfig(sid) + '"\n';
+    }
+
     config += 'data = "' + escapeCurlConfig(JSON.stringify(body)) + '"\n';
     return { cmd: stream ? curlStreamCmd() : curlCmd(opts.timeoutSeconds), body: config };
 }
@@ -686,6 +725,9 @@ function buildModelsRequest(instance, sessionKey) {
     } else if (key) {
         config += 'header = "Authorization: Bearer ' + escapeCurlConfig(key) + '"\n';
     }
+
+    if (isOpencodeHost(base))
+        config += 'header = "User-Agent: ' + escapeCurlConfig(CLIENT_UA) + '"\n';
 
     return { cmd: curlCmd(30), body: config };
 }

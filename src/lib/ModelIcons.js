@@ -20,7 +20,7 @@ var PROVIDER_MODEL_ICON = {
 
 // Provider type → logo file stem, only where it differs from the
 // type (Anthropic's logo file is anthropic).
-var PROVIDER_FILE = { claude: "anthropic" };
+var PROVIDER_FILE = { claude: "anthropic", "opencode-go": "opencode" };
 
 function providerIcon(type) {
     var t = String(type || "");
@@ -56,8 +56,9 @@ function iconForModel(modelId, providerType) {
         if (AUTO_RULES[a].pattern.test(id)) return AUTO_RULES[a].icon;
     for (var i = 0; i < RULES.length; i++)
         if (RULES[i].pattern.test(id)) return RULES[i].icon;
-    // No rule matched: the runtime's own logo.
-    return type;
+    // No rule matched: the runtime's own brand logo (providerIcon
+    // resolves type→file mapping, e.g. opencode-go→opencode).
+    return providerIcon(type);
 }
 
 // Auto rules built from the models folder at startup (longest stem
