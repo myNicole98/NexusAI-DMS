@@ -929,15 +929,20 @@ Rectangle {
         TextArea {
             id: segText
             property var seg: null
-            // Qt only tracks link hover (and emits linkHovered) when the
-            // signal has a connection — this handler is what enables the
-            // hand cursor and the hover style in the first place.
+            // Qt emits linkHovered only when the TextArea accepts hover
+            // events (hoverEnabled, set explicitly below) AND the signal
+            // has a connection — this handler drives the hand cursor and
+            // the hover style.
             property string hoverUrl: ""
             readonly property bool hoverStyled: hoverUrl.length > 0
                 && seg && seg.type !== "code"
                 && bubble.msgState !== "streaming"
             readOnly: true
             textFormat: TextEdit.RichText
+            // Qt gates link hover on the item receiving hover events at
+            // all: with the Controls default, linkHovered never fired in
+            // the panel (no hover style, no hand cursor). Set explicitly.
+            hoverEnabled: true
             wrapMode: TextEdit.Wrap
             text: hoverStyled
                 ? bubble.markdownHoverHtml(seg.text, hoverUrl)
@@ -1302,6 +1307,9 @@ Rectangle {
                             && bubble.msgState !== "streaming"
                         readOnly: true
                         textFormat: TextEdit.RichText
+                        // Same hover gate as the body text — see
+                        // textSegComp.
+                        hoverEnabled: true
                         wrapMode: TextEdit.Wrap
                         text: ponderPane.live
                             ? bubble.renderedThinkingHtml
