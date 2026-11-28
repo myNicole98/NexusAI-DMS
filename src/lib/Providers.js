@@ -101,7 +101,7 @@ function noEnv() { return ""; }
 
 // Client identity for gateways that ask for one (OpenCode Go). Bump
 // with plugin.json — the test suite pins the two together.
-var CLIENT_UA = "nexus-ai/5.0.2";
+var CLIENT_UA = "nexus-ai/5.1.0";
 
 // True for opencode.ai and its subdomains only. Ports are ignored;
 // suffix lookalikes (notopencode.ai, opencode.ai.evil.com) are not.
