@@ -23,12 +23,18 @@ var REGISTRY = {
     moonshot: { name: "Moonshot",  format: "openai",    baseUrl: "https://api.moonshot.ai/v1",                envVar: "MOONSHOT_API_KEY",  needsKey: true },
     ollama:   { name: "Ollama",    format: "ollama",    baseUrl: "http://localhost:11434/v1",                 envVar: "",                  needsKey: false },
     lmstudio: { name: "LM Studio", format: "openai",    baseUrl: "http://localhost:1234/v1",                  envVar: "",                  needsKey: false },
+    // Hermes Agent server: OpenAI chat-completions wire + named SSE
+    // events (hermes.tool.progress / hermes.status / approval.request).
+    // Tools run SERVER-side — Nexus strips its own tools from the wire
+    // body. The key is optional (a server without API_SERVER_KEY is a
+    // valid setup), hence needsKey: false.
+    hermes:   { name: "Hermes Agent", format: "hermes", baseUrl: "",                                          envVar: "HERMES_API_KEY",   needsKey: false },
     custom:   { name: "OpenAI Compatible", format: "openai",    baseUrl: "",                                          envVar: "",                  needsKey: false }
 };
 
 var REGISTRY_TYPES = ["openai", "claude", "google", "groq", "deepseek",
                       "openrouter", "opencode-go", "perplexity", "zai",
-                      "moonshot", "ollama", "lmstudio", "custom"];
+                      "moonshot", "ollama", "lmstudio", "hermes", "custom"];
 
 function normalizeBaseUrl(url) {
     if (typeof url !== "string") return "";
@@ -455,7 +461,11 @@ function buildChatRequest(instance, opts) {
     var payload = opts.rawMessages
         ? { system: (opts.systemPrompt || "").trim(), messages: opts.messages || [] }
         : buildApiPayload(instance, opts);
-    if (opts.tools && opts.tools.length > 0) payload.tools = opts.tools;
+    // Hermes runs its own server-side tool loop — Nexus-side tools are
+    // stripped from the wire body (design §3). One gate here covers
+    // every wire branch (each copies payload.tools into its body).
+    if (opts.tools && opts.tools.length > 0 && format !== "hermes")
+        payload.tools = opts.tools;
     var key = resolveInstanceKey(instance, opts.sessionKey, opts.envLookup || noEnv);
     var opencode = isOpencodeHost(base);
 
@@ -730,6 +740,37 @@ function buildModelsRequest(instance, sessionKey) {
         config += 'header = "User-Agent: ' + escapeCurlConfig(CLIENT_UA) + '"\n';
 
     return { cmd: curlCmd(30), body: config };
+}
+
+// Build { cmd, body } for resolving a hermes approval request:
+// POST <base>/v1/runs/{run_id}/approval with {choice, request_id?}.
+// One-shot: curlCmd carries the status trailer + max-time (correct
+// here, unlike the streaming chat request). The Bearer key travels in
+// the stdin config only — never argv; resolution mirrors chat
+// (session key → registry env var HERMES_API_KEY via envLookup).
+// request_id is OMITTED when empty — the server FIFO-resolves the
+// absent one and 400s an explicit "". Choice is coerced to the
+// server's once|deny pair. Null when base or runId is unusable.
+function buildApprovalRequest(instance, sessionKey, runId, requestId, choice, envLookup) {
+    var base = normalizeBaseUrl(instance && instance.baseUrl);
+    var rid = String(runId || "");
+    if (!base || !rid) return null;
+    var key = resolveInstanceKey(instance, sessionKey, envLookup || noEnv);
+
+    var enc = encodeURIComponent(rid);
+    var url = endsWithVersion(base) ? base + "/runs/" + enc + "/approval"
+                                    : base + "/v1/runs/" + enc + "/approval";
+
+    var config = 'url = "' + escapeCurlConfig(url) + '"\n';
+    config += 'request = "POST"\n';
+    config += 'header = "Content-Type: application/json"\n';
+    if (key) config += 'header = "Authorization: Bearer ' + escapeCurlConfig(key) + '"\n';
+    var payload = { choice: String(choice) === "deny" ? "deny" : "once" };
+    var reqId = String(requestId || "");
+    if (reqId) payload.request_id = reqId;
+    config += 'data = "' + escapeCurlConfig(JSON.stringify(payload)) + '"\n';
+
+    return { cmd: curlCmd(15), body: config };
 }
 
 // models.dev registry snapshot — NexusService slims + caches it.

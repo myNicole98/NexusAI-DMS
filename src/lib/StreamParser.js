@@ -36,6 +36,47 @@ function splitLines(chunk, carry) {
     return { lines: lines, buffer: combined.substring(start) };
 }
 
+// Classify one raw SSE line. Hermes is the only provider that emits
+// named SSE events; every other format's event: lines (anthropic:
+// EVERY data line is prefixed with one!) are skipped exactly as the
+// old `else continue` did. Returns:
+//   {action: "event", name}  — hermes named event, body follows
+//   {action: "data", json}   — payload line (data: prefix or NDJSON)
+//   {action: "skip"}         — comment, id, blank, other-format event
+
+function routeLine(line, format) {
+    if (line.indexOf("event:") === 0) {
+        if (format !== "hermes") return { action: "skip" };
+        return { action: "event", name: line.substring(6).trim() };
+    }
+    if (line.indexOf("data:") === 0)
+        return { action: "data", json: line.substring(5).trim() };
+    if (line.indexOf("{") === 0)
+        return { action: "data", json: line };   // ollama NDJSON
+    return { action: "skip" };
+}
+
+// Map a hermes named event to a UI-neutral kind. Unknown event names,
+// [DONE], malformed JSON, and non-object payloads all → "ignore": the
+// transport renders nothing and the stream continues. Returns:
+//   {kind: "toolProgress"|"status"|"approval", data: <parsed>}
+//   {kind: "ignore"}
+
+function routeEvent(name, json) {
+    var MAP = {
+        "hermes.tool.progress": "toolProgress",
+        "hermes.status": "status",
+        "approval.request": "approval"
+    };
+    if (!name || name === "[DONE]" || !MAP[name]) return { kind: "ignore" };
+    var data;
+    try { data = JSON.parse(json); }
+    catch (e) { return { kind: "ignore" }; }
+    // typeof null === "object" — the null check must be explicit.
+    if (data === null || typeof data !== "object") return { kind: "ignore" };
+    return { kind: MAP[name], data: data };
+}
+
 // Parse one stream chunk. `format` picks the wire protocol; `acc`
 // accumulates fragmented tool calls across chunks of one round.
 // Returns content/thinking deltas, token counts, done flag, toolCalls.

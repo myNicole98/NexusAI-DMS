@@ -98,6 +98,94 @@ function applyResult(log, name, isError, detail, nowMs) {
     return { entry: entry };
 }
 
+// Hermes server-executed tool lifecycle. Events arrive as
+// {name, label, status} with an optional callId (hermes may omit
+// toolCallId — fall back to name matching). "running" opens a chip
+// (returned so the caller can record the flow entry); "completed"
+// stamps the open entry and keeps the RUNNING event's label as detail
+// (verified: completed events carry no label). Mirrors applyResult's
+// clone-then-replace semantics. Returns { chip, entry }: chip >= 0 only
+// when a NEW running entry was pushed; -1 for a duplicate running or a
+// completed stamp (the caller just persists the log).
+function applyServerProgress(log, callId, info, nowMs) {
+    var name = String((info && info.name) || "");
+    var label = String((info && info.label) || "");
+    var status = String((info && info.status) || "");
+    var cid = String(callId || "");
+    var i, e;
+
+    if (status === "running") {
+        // Duplicate running (same callId, or same name when callId is
+        // empty) → idempotent no-op; hermes may re-send progress.
+        for (i = log.length - 1; i >= 0; i--) {
+            e = log[i];
+            if (!e || e.state !== "running" || e.server !== true) continue;
+            if (cid ? e.callId === cid : e.name === name)
+                return { chip: -1, entry: e };
+        }
+        var entry = { name: name, callId: cid, state: "running",
+                      detail: label ? formatDetail(label) : "",
+                      startMs: nowMs, endMs: 0, server: true };
+        log.push(entry);
+        return { chip: log.length - 1, entry: entry };
+    }
+
+    // completed (or any non-running status): stamp the open entry —
+    // by callId first, then by name (hermes may omit toolCallId).
+    var idx = -1;
+    if (cid) {
+        for (i = log.length - 1; i >= 0; i--) {
+            e = log[i];
+            if (e && e.state === "running" && e.server === true && e.callId === cid) {
+                idx = i; break;
+            }
+        }
+    }
+    if (idx < 0) {
+        for (i = log.length - 1; i >= 0; i--) {
+            e = log[i];
+            if (e && e.state === "running" && e.server === true && e.name === name) {
+                idx = i; break;
+            }
+        }
+    }
+    if (idx >= 0) {
+        var stamped = JSON.parse(JSON.stringify(log[idx]));
+        stamped.state = "ok";
+        stamped.endMs = nowMs;
+        if (!stamped.detail && label) stamped.detail = formatDetail(label);
+        log[idx] = stamped;
+        return { chip: -1, entry: stamped };
+    }
+    // No open entry → a fresh stamped one (mirrors applyResult's race
+    // behavior: the tool ran, the running event just never landed).
+    var fresh = { name: name, callId: cid, state: "ok",
+                  detail: label ? formatDetail(label) : "",
+                  startMs: nowMs, endMs: nowMs, server: true };
+    log.push(fresh);
+    return { chip: -1, entry: fresh };
+}
+
+// Turn-ending stamp: a server-executed tool still "running" when the
+// stream ends genuinely did not complete — the server interrupts it on
+// disconnect (design §3), and an unstamped entry would sweep forever
+// (the chip's running animation gates only on state). Stamps IN PLACE:
+// indices stay stable, so no flow remap is needed. Local-tool entries
+// keep their pre-existing behavior. Returns { changed }.
+function stampServerRunning(log, nowMs) {
+    var changed = false;
+    for (var i = 0; i < log.length; i++) {
+        var e = log[i];
+        if (e && e.server === true && e.state === "running") {
+            e.state = "error";
+            e.endMs = nowMs;
+            e.detail = "cancelled";
+            changed = true;
+        }
+    }
+    return { changed: changed };
+}
+
 // Turn-ending cleanup: remove every undispatched draft (the provider
 // dropped the call, or the stream died mid-argument). Returns
 // { log, remap, changed } where remap[oldIndex] = newIndex, or -1 for
