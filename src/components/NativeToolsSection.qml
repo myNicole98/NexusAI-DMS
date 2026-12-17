@@ -153,11 +153,8 @@ Item {
             id: headerRow
             Layout.fillWidth: true
 
-            Text {
-                text: "Native Tools"
-                color: Theme.primary
-                font.pixelSize: 13
-                font.bold: true
+            SectionTitle {
+                title: "Native Tools"
             }
 
             Item { Layout.fillWidth: true }

@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Common
+import qs.Services
 import qs.Widgets
 import "./src/services"
 import "./src/components"
@@ -12,9 +13,28 @@ Item {
     property var pluginService: null
     property string pluginId: "nexusAi"
 
+    // Resolve which screen's panel to open: the focused monitor (mode
+    // "focused") or the pinned monitor (mode "specific"), matched against
+    // the per-screen panel instances. Falls back to the first screen when
+    // the target is missing (unplugged) or unresolvable.
+    function _targetPanel() {
+        var insts = variants.instances;
+        if (insts.length === 0) return null;
+        var name = nexusService.panelScreenMode === "focused"
+            ? CompositorService.getFocusedScreenName()
+            : nexusService.panelScreen;
+        if (name) {
+            for (var i = 0; i < insts.length; i++) {
+                var md = insts[i].modelData;
+                if (md && md.name === name) return insts[i];
+            }
+        }
+        return insts[0];
+    }
+
     function toggle() {
-        if (variants.instances.length > 0)
-            variants.instances[0].toggle();
+        var panel = _targetPanel();
+        if (panel) panel.toggle();
     }
 
     IpcHandler {

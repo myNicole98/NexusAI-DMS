@@ -439,11 +439,8 @@ Item {
             id: headerRow
             Layout.fillWidth: true
 
-            Text {
-                text: "Providers"
-                color: Theme.primary
-                font.pixelSize: 13
-                font.bold: true
+            SectionTitle {
+                title: "Providers"
             }
 
             Item { Layout.fillWidth: true }

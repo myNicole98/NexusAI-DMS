@@ -237,11 +237,8 @@ Item {
             id: headerRow
             Layout.fillWidth: true
 
-            Text {
-                text: "MCP"
-                color: Theme.primary
-                font.pixelSize: 13
-                font.bold: true
+            SectionTitle {
+                title: "MCP"
             }
 
             Item { Layout.fillWidth: true }

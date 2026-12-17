@@ -90,7 +90,7 @@ Item {
             id: column
             width: settings.width - 32
             x: 16
-            spacing: 16
+            spacing: 26
 
             // ── Header row ────────────────────────────────────────────
             RowLayout {
@@ -133,11 +133,8 @@ Item {
                 Layout.fillWidth: true
                 spacing: 10
 
-                Text {
-                    text: "System Prompt"
-                    color: Theme.primary
-                    font.pixelSize: 13
-                    font.bold: true
+                SectionTitle {
+                    title: "System Prompt"
                 }
 
                 // Personality presets; "Custom" selects the write-in
@@ -242,18 +239,18 @@ Item {
             }
 
             // ── Panel card ────────────────────────────────────────────
-            // (Panel side toggle moved to the panel top bar.)
+            DisplaySection {
+                Layout.fillWidth: true
+                service: settings.service
+            }
 
             // ── Chat History card ────────────────────────────────────
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 10
 
-                Text {
-                    text: "Chat History"
-                    color: Theme.primary
-                    font.pixelSize: 13
-                    font.bold: true
+                SectionTitle {
+                    title: "Chat History"
                 }
 
                 // Toggle chat history

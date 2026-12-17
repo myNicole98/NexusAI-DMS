@@ -103,11 +103,8 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
-            Text {
-                text: "Shell Tool"
-                color: Theme.primary
-                font.pixelSize: 13
-                font.bold: true
+            SectionTitle {
+                title: "Shell Tool"
             }
             Item { Layout.fillWidth: true }
         }

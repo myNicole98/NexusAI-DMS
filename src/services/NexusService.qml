@@ -112,6 +112,11 @@ Item {
     property string panelEdge: "right"
     // "docked" edge slide-in | "floating" inset popup.
     property string panelMode: "docked"
+    // Which monitor the panel opens on. "focused" follows the currently
+    // focused monitor (CompositorService.getFocusedScreenName); "specific"
+    // pins panelScreen to a monitor name (e.g. "DP-1").
+    property string panelScreenMode: "focused"
+    property string panelScreen: ""
 
     // ── Context meter ─────────────────────────────────────────────
     // Last response's token usage ({input, output}); reset on
@@ -295,6 +300,9 @@ Item {
         panelEdge = String(PluginService.loadPluginData(pluginId, "panelEdge", "right"));
         var storedMode = String(PluginService.loadPluginData(pluginId, "panelMode", "docked"));
         panelMode = storedMode === "floating" ? "floating" : "docked";
+        var storedScreenMode = String(PluginService.loadPluginData(pluginId, "panelScreenMode", "focused"));
+        panelScreenMode = storedScreenMode === "specific" ? "specific" : "focused";
+        panelScreen = String(PluginService.loadPluginData(pluginId, "panelScreen", ""));
         // Self-heal a stale/foreign stored chord value.
         var storedSendModifier = String(PluginService.loadPluginData(pluginId, "sendModifier", "none"));
         sendModifier = ["none", "shift", "ctrl", "alt"].indexOf(storedSendModifier) >= 0
@@ -1292,6 +1300,22 @@ Item {
         if (shellYoloEnabled === v) return;
         shellYoloEnabled = v;
         saveSetting("shellYoloEnabled", v);
+    }
+
+    // Panel display target. "focused" | "specific"; anything else is
+    // coerced to "focused" so a stale/foreign value can't pin nothing.
+    function setPanelScreenMode(mode) {
+        var v = mode === "specific" ? "specific" : "focused";
+        if (panelScreenMode === v) return;
+        panelScreenMode = v;
+        saveSetting("panelScreenMode", v);
+    }
+
+    function setPanelScreen(name) {
+        var v = String(name);
+        if (panelScreen === v) return;
+        panelScreen = v;
+        saveSetting("panelScreen", v);
     }
 
     // Called by the approval card: one command, one decision. Hermes
