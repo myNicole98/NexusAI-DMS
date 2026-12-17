@@ -160,7 +160,12 @@ Item {
                         : false
                     readonly property bool chatEmpty: chat.service
                         ? chat.service.messageCount === 0 : true
-                    readonly property bool shown: nativeOn && chatEmpty
+                    // Hermes runs its own server-side tools — the pill
+                    // would claim capabilities the wire body no longer
+                    // carries (design §3b).
+                    readonly property bool hermesActive: chat.service
+                        ? chat.service.activeFormat === "hermes" : false
+                    readonly property bool shown: nativeOn && chatEmpty && !hermesActive
                     width: webChipRow.implicitWidth + 20
                     height: 28
                     radius: 8
@@ -211,7 +216,9 @@ Item {
                         ? chat.service.shellYoloEnabled : false
                     readonly property bool chatEmpty: chat.service
                         ? chat.service.messageCount === 0 : true
-                    readonly property bool shown: on && chatEmpty
+                    readonly property bool hermesActive: chat.service
+                        ? chat.service.activeFormat === "hermes" : false
+                    readonly property bool shown: on && chatEmpty && !hermesActive
                     width: shellStatusRow.implicitWidth + 20
                     height: 28
                     radius: 8

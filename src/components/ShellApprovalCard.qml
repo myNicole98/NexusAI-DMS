@@ -23,18 +23,26 @@ Item {
     readonly property string kind: active ? String(approval.kind || "") : ""
     readonly property string path: active ? String(approval.path || "") : ""
     readonly property string command: active ? String(approval.command || "") : ""
+    readonly property string description: active ? String(approval.description || "") : ""
 
     readonly property string question: {
         if (!active) return "";
         if (kind === "read") return "Read " + path + "?";
         if (kind === "write") return "Write " + path + "?";
         if (kind === "edit") return "Apply this change to " + path + "?";
+        // Hermes: the server's redacted description is the leading line
+        // above the command preview; fall back to the generic ask, and
+        // to a readable line when the event carried neither.
+        if (kind === "hermes")
+            return description.length > 0 ? description
+                 : command.length > 0 ? "Run this command?"
+                 : "Hermes needs approval to continue";
         return "Run this command?";
     }
     // Lines beyond the four the command preview shows (the card must stay
     // small: a heredoc can be a whole file).
     readonly property int hiddenLines: {
-        if (!active || kind !== "command") return 0;
+        if (!active || (kind !== "command" && kind !== "hermes")) return 0;
         var lines = String(approval.command || "").split("\n").length;
         return lines > 4 ? lines - 4 : 0;
     }
@@ -124,6 +132,7 @@ Item {
             Rectangle {
                 Layout.fillWidth: true
                 visible: root.kind === "command"
+                         || (root.kind === "hermes" && root.command.length > 0)
                 implicitHeight: commandText.implicitHeight
                                 + (moreLines.visible ? moreLines.implicitHeight : 0)
                                 + 10

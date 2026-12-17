@@ -1291,10 +1291,20 @@ Item {
         saveSetting("shellYoloEnabled", v);
     }
 
-    // Called by the approval card: one command, one decision.
+    // Called by the approval card: one command, one decision. Hermes
+    // approvals are run-scoped (no callId): resolve against the Hermes
+    // API - once | deny.
     function answerShellApproval(action) {
         var req = pendingApproval;
         if (!req) return;
+        if (req.kind === "hermes") {
+            pendingApproval = null;
+            var inst = activeInstance;
+            streaming.resolveApproval(inst, inst ? (sessionKeys[inst.id] || "") : "",
+                req.runId, req.requestId,
+                String(action) === "allow-once" ? "once" : "deny");
+            return;
+        }
         pendingApproval = null;
         nativeTools.answerApproval(req.callId,
             { action: String(action || "deny") });
@@ -1812,8 +1822,12 @@ Item {
     // when tools are live — a turn that can't call anything has no status
     // to report.
     function effectiveSystemPrompt() {
+        // Hermes strips tools from the wire body and runs its own
+        // server-side loop - the narration convention would be dead
+        // weight (design section 3b). File naming stays: inline save is
+        // a harness feature, provider-independent.
         return PromptPresets.withHarnessNotes(systemPrompt,
-                                              getChatTools().length > 0);
+            getChatTools().length > 0 && activeFormat !== "hermes");
     }
 
     function _historyForRequest() {
@@ -2195,6 +2209,73 @@ Item {
         _flowDirty = true;
     }
 
+    // Server-side tool lifecycle (hermes hermes.tool.progress events):
+    // update the matching chip or open a new one. Entry bookkeeping is
+    // ToolLogModel.applyServerProgress (pure, node-tested); this owns the
+    // ListModel row and the flow-chip plumbing, mirroring _appendToolLog.
+    function _appendServerProgress(id, payload) {
+        var i = _indexOfId(id);
+        if (i < 0) return;
+        // Adopt the stream exactly like the content/thinking/narration
+        // append paths do (see _appendToolLog): a turn that opens with a
+        // server tool call must not flush the previous turn's mirrors.
+        if (_mirrorStreamId !== id) {
+            _flushStreamBuffer();
+            _mirrorStreamId = id;
+            _streamContent = "";
+            _streamThinking = "";
+            _streamNarration = "";
+            _flow = [];
+            _flowPhase = "none";
+        }
+        streamHasActivity = true;
+        var raw = messagesModel.get(i).toolLog;
+        var log;
+        try { log = raw ? JSON.parse(raw) : []; }
+        catch (e) { log = []; }
+        if (!Array.isArray(log)) log = [];
+        var res = ToolLogModel.applyServerProgress(
+            log, payload.toolCallId,
+            { name: String(payload.tool || ""), label: String(payload.label || ""),
+              status: String(payload.status || "") },
+            Date.now());
+        if (res.chip >= 0) {
+            // New chip: close the current phase and record it. No
+            // thinkingAt - server entries have no thinking association
+            // (mirrors applyResult).
+            _flowClose();
+            _flow.push({ t: "c", i: res.chip });
+            _flowPhase = "none";
+            _flowDirty = true;
+            // Flush AFTER the chip lands, so it is visible for the whole
+            // tool run.
+            _flushStreamBuffer();
+        }
+        messagesModel.setProperty(i, "toolLog", JSON.stringify(log));
+    }
+
+    // A turn ended with a server tool still "running": stamp the leftover
+    // entries so the chip sweep stops (the expanded chip gates on
+    // state === "running"). Mirrors _dropDraftToolLog minus the remap -
+    // stampServerRunning keeps indices.
+    function _stampServerToolLog(id) {
+        var i = _indexOfId(id);
+        if (i < 0) return;
+        var raw = messagesModel.get(i).toolLog;
+        var log;
+        try { log = raw ? JSON.parse(raw) : []; }
+        catch (e) { return; }
+        if (!Array.isArray(log) || log.length === 0) return;
+        var res = ToolLogModel.stampServerRunning(log, Date.now());   // mutates in place
+        if (!res.changed) return;
+        messagesModel.setProperty(i, "toolLog", JSON.stringify(log));
+    }
+
+    function _clearHermesApproval() {
+        if (pendingApproval && pendingApproval.kind === "hermes")
+            pendingApproval = null;
+    }
+
     function _armWatchdog() { streamWatchdog.start(); }
 
     function _stopWatchdog() { streamWatchdog.stop(); }
@@ -2357,6 +2438,20 @@ Item {
         onStreamToolRoundReady: (streamId, messages) => root._launch(streamId, messages)
         onToolActivity: (streamId, toolName, phase, detail) =>
             root._appendToolLog(streamId, toolName, phase, detail)
+        // Hermes server-executed tools: progress events drive chips,
+        // approval.request parks the run (card offers once | deny).
+        onStreamToolProgress: (streamId, payload) =>
+            root._appendServerProgress(streamId, payload)
+        onStreamApprovalRequest: (streamId, payload) => {
+            if (payload && payload.run_id)
+                root.pendingApproval = {
+                    kind: "hermes",
+                    runId: String(payload.run_id),
+                    requestId: String(payload.request_id || ""),
+                    command: String(payload.command || ""),
+                    description: String(payload.description || "")
+                };
+        }
 
         onStreamProgress: (streamId, stats, usage) => {
             root.streamingStats = stats;
@@ -2373,6 +2468,8 @@ Item {
             root._stopWatchdog();
             root.streamingStats = "";
             root._dropDraftToolLog(streamId);
+            root._stampServerToolLog(streamId);
+            root._clearHermesApproval();
             root._flowClose();
             root._flushStreamBuffer();
             root._setMsg(streamId, {
@@ -2388,6 +2485,8 @@ Item {
             root._stopWatchdog();
             root.streamingStats = "";
             root._dropDraftToolLog(streamId);
+            root._stampServerToolLog(streamId);
+            root._clearHermesApproval();
             root._clearStreamBuffer();
             root._setMsg(streamId, { state: "error", content: message, stats: "" });
             root._onTurnFinished();
@@ -2397,6 +2496,8 @@ Item {
             root._stopWatchdog();
             root.streamingStats = "";
             root._dropDraftToolLog(streamId);
+            root._stampServerToolLog(streamId);
+            root._clearHermesApproval();
             // Cancelled keeps the partial content — flush it. A narration
             // line cut mid-sentence is dropped, not settled as the label.
             root._dropOpenNarration();

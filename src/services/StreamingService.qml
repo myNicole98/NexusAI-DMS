@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 import "../lib/StreamParser.js" as StreamParser
 import "../lib/ErrorHints.js" as ErrorHints
@@ -18,6 +19,9 @@ Item {
     property string _content: ""
     property string _thinking: ""
     property string _lineBuffer: ""
+    // SSE `event:` name captured ahead of its `data:` line (hermes named
+    // events; cleared after dispatch).
+    property string _pendingEvent: ""
     property string _tagBuffer: ""
     // Which inline block is open: "" | "think" | "narrate".
     property string _tagState: ""
@@ -55,6 +59,10 @@ Item {
     // Model-visible runaway guard (chars).
     readonly property int maxOutputChars: 4000000
     property string _pendingStdin: ""
+    // Hermes approval side-channel (one-shot POST on its own Process —
+    // the main fetcher is busy with the live stream).
+    property string _approvalStdin: ""
+    property string _approvalStreamId: ""
     property var _queuedReq: null
     property int _gen: 0
     property int _launchGen: -1
@@ -93,6 +101,16 @@ Item {
     signal streamToolRoundReady(string streamId, var messages)
     signal toolActivity(string streamId, string toolName, string phase, string detail)
 
+    // Hermes server-executed tool lifecycle: {name, callId, status, label}
+    // from `hermes.tool.progress` events — chips Nexus did not dispatch.
+    signal streamToolProgress(string streamId, var payload)
+    // A hermes run is parked on a gated command: approval.request event
+    // payload — the card offers approve-once / deny.
+    signal streamApprovalRequest(string streamId, var payload)
+    // The approval POST finished (ok=false: curl exit != 0). Informational
+    // only — the coordinator clears the card on answer.
+    signal approvalResolved(string streamId, bool ok)
+
     // Tool-call results arrive via NexusService calling
     // _onToolCallCompleted / _onToolCallFailed directly.
 
@@ -105,6 +123,7 @@ Item {
         _lineBuffer = "";
         _tagBuffer = "";
         _tagState = "";
+        _pendingEvent = "";
         _narration = "";
         _genMs = 0;
         _genStartMs = 0;
@@ -172,9 +191,13 @@ Item {
 
     function reset() {
         if (fetcher.running) fetcher.running = false;
+        if (approvalFetcher.running) approvalFetcher.running = false;
         isStreaming = false;
         activeStreamId = "";
         _lineBuffer = "";
+        _pendingEvent = "";
+        _approvalStdin = "";
+        _approvalStreamId = "";
         _pendingStdin = "";
         _queuedReq = null;
         _pendingCallId = -1;
@@ -183,6 +206,23 @@ Item {
         _allToolCalls = [];
         _toolResults = [];
         _toolExecActive = false;
+    }
+
+    // Resolve a hermes approval request: one-shot POST on its own
+    // Process. The coordinator answers the card optimistically;
+    // approvalResolved is for future/debug use. Key resolution
+    // (session key → HERMES_API_KEY env, like chat) lives in
+    // buildApprovalRequest — pass the envLookup through.
+    function resolveApproval(instance, sessionKey, runId, requestId, choice) {
+        var req = Providers.buildApprovalRequest(instance, sessionKey, runId,
+                                                 requestId, choice,
+                                                 function (name) { return Quickshell.env(name); });
+        if (!req) return;
+        _approvalStreamId = activeStreamId;
+        _approvalStdin = req.body;
+        approvalFetcher.stdinEnabled = true;   // re-arm for every resolve
+        approvalFetcher.command = req.cmd;
+        approvalFetcher.running = true;
     }
 
     function _live() {
@@ -250,10 +290,28 @@ Item {
 
         for (var i = 0; i < split.lines.length; i++) {
             var line = split.lines[i];
-            var jsonPart;
-            if (line.indexOf("data:") === 0) jsonPart = line.substring(5).trim();
-            else if (line.indexOf("{") === 0) jsonPart = line;
-            else continue;
+            var rl = StreamParser.routeLine(line, root.format);
+            if (rl.action === "event") { _pendingEvent = rl.name; continue; }
+            if (rl.action === "skip") continue;
+            var jsonPart = rl.json;
+
+            // Hermes named events (format-gated inside routeLine): tool
+            // progress, status lines, approval requests. Content frames
+            // carry no event: line and fall through to parseDelta.
+            if (_pendingEvent) {
+                var ev = StreamParser.routeEvent(_pendingEvent, jsonPart);
+                _pendingEvent = "";
+                if (ev.kind === "toolProgress") streamToolProgress(activeStreamId, ev.data);
+                else if (ev.kind === "status") {
+                    var st = String((ev.data && ev.data.text) || "");
+                    // Narration lines need their "\n" terminator or the
+                    // activity label never settles from "live".
+                    if (st && st.charAt(st.length - 1) !== "\n") st += "\n";
+                    if (st) _narrationDelta(activeStreamId, st);
+                }
+                else if (ev.kind === "approval") streamApprovalRequest(activeStreamId, ev.data);
+                continue;
+            }
 
             var d = StreamParser.parseDelta(jsonPart, root.format, _toolAcc);
             if (d.outputTokens > 0) _apiTokens = d.outputTokens;
@@ -610,6 +668,43 @@ Item {
                 root._queuedReq = null;
                 root._startFetch(queued);
             }
+        }
+    }
+
+    // One-shot approval POST (hermes): same stdin-config recipe as
+    // titleFetcher — the Bearer key lives in _approvalStdin only,
+    // never argv. exitCode !== 0 → approvalResolved(false).
+    Process {
+        id: approvalFetcher
+        running: false
+        stdinEnabled: true
+
+        onRunningChanged: {
+            if (running && root._approvalStdin) {
+                approvalFetcher.write(root._approvalStdin);
+                approvalFetcher.stdinEnabled = false;
+                root._approvalStdin = "";
+            }
+        }
+
+        stdout: StdioCollector {
+            id: approvalOut
+            onStreamFinished: {
+                root.approvalResolved(root._approvalStreamId, true);
+            }
+        }
+
+        stderr: StdioCollector {
+            id: approvalErr
+            onStreamFinished: {
+                if (approvalErr.text.length > 0)
+                    console.warn("NexusAI approval: curl stderr = " + approvalErr.text);
+            }
+        }
+
+        onExited: (exitCode, exitStatus) => {
+            if (exitCode !== 0)
+                root.approvalResolved(root._approvalStreamId, false);
         }
     }
 }
