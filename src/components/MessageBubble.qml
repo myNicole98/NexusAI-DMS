@@ -1579,6 +1579,7 @@ Rectangle {
         property string label: ""
         property var colorAt: null
         property real offsetX: 0
+        property int fontSize: 11
         readonly property real adv: advProbe.implicitWidth / 2
         implicitWidth: label.length * adv
         implicitHeight: advProbe.implicitHeight
@@ -1587,7 +1588,7 @@ Rectangle {
             id: advProbe
             text: "WW"
             visible: false
-            font.pixelSize: 11
+            font.pixelSize: sl.fontSize
             font.family: Theme.monoFontFamily
         }
         Repeater {
@@ -1600,8 +1601,138 @@ Rectangle {
                 color: sl.colorAt
                     ? sl.colorAt(sl.offsetX + index * sl.adv + sl.adv / 2)
                     : Theme.surfaceVariantText
-                font.pixelSize: 11
+                font.pixelSize: sl.fontSize
                 font.family: Theme.monoFontFamily
+            }
+        }
+    }
+
+    // A named fence as an attachment-style chip: file glyph + filename
+    // (SweepLabel) with the travelling highlight while the block is
+    // still being written, a meta line, and save/copy actions once the
+    // message settles. Clicking a settled chip opens the in-panel
+    // viewer. Unnamed fences never reach this component.
+    // NOTE: a `component Name: Type {}` inline component CANNOT be used
+    // as a Loader `sourceComponent` value in this Qt/Quickshell build —
+    // the reference evaluates to null and the Loader stays empty (the
+    // chip silently never renders). It must be a `Component { id: … }`
+    // block, like codeSegComp / textSegComp / toolChipComp below.
+    Component {
+        id: fileChipComp
+
+        Rectangle {
+            id: fileChip
+            property var seg: null
+            property bool live: false
+
+            // SweepLabel lays out one Text per glyph and cannot elide,
+            // so the name is capped in JS (safeBaseName already caps at
+            // 80); the viewer shows the full name.
+            readonly property string displayName: {
+                var n = FileSave.safeBaseName(seg ? seg.name : "");
+                return n.length > 40 ? n.slice(0, 39) + "…" : n;
+            }
+            readonly property string code: seg ? String(seg.code || "") : ""
+            readonly property bool empty: code.length === 0
+            readonly property bool settled: !bubble.isStreaming && !empty
+            readonly property string metaLabel:
+                ((seg && seg.lang) ? seg.lang : "text") + " · "
+                + FileSave.lineCount(code) + " ln"
+
+            implicitWidth: chipRow.implicitWidth + 32
+            implicitHeight: chipRow.implicitHeight + 34
+            radius: 12
+            color: Theme.surfaceContainerHigh
+            border.width: 1
+            border.color: Theme.withAlpha(Theme.outline, 0.3)
+
+            // Same sweep language as the tool chips: a travelling glyph
+            // highlight gated on `live`. Color is pure state+position
+            // math, so a settled chip rests the instant the stream ends.
+            readonly property bool inFlight: live
+            readonly property real half: Math.max(40, width * 0.30)
+            property real sweep: 0
+            SequentialAnimation on sweep {
+                running: fileChip.inFlight
+                loops: Animation.Infinite
+                NumberAnimation {
+                    from: -fileChip.half
+                    to: fileChip.width + fileChip.half
+                    duration: 1500
+                    easing.type: Easing.InOutSine
+                }
+                PauseAnimation { duration: 450 }
+            }
+            function colorAt(px) {
+                if (chipHover.hovered) return Theme.primary;
+                if (!fileChip.inFlight) return Theme.surfaceVariantText;
+                var k = Math.max(0, 1 - Math.abs(px - fileChip.sweep)
+                                 / fileChip.half);
+                k = k * k * 0.95;
+                var base = Theme.surfaceVariantText;
+                var acc = Theme.primary;
+                return Qt.rgba(
+                    base.r + (acc.r - base.r) * k,
+                    base.g + (acc.g - base.g) * k,
+                    base.b + (acc.b - base.b) * k, 1);
+            }
+
+            HoverHandler {
+                id: chipHover
+                cursorShape: fileChip.settled
+                    ? Qt.PointingHandCursor : Qt.ArrowCursor
+            }
+            TapHandler {
+                onTapped: if (fileChip.settled && bubble.service)
+                    bubble.service.requestFileView(seg);
+            }
+
+            RowLayout {
+                id: chipRow
+                anchors.centerIn: parent
+                spacing: 10
+
+                DIcon {
+                    id: fileGlyph
+                    name: "description"
+                    size: 20
+                    // The glyph rides the sweep at its own position.
+                    color: fileChip.colorAt(chipRow.x + fileGlyph.x
+                                            + fileGlyph.width / 2)
+                }
+
+                SweepLabel {
+                    label: fileChip.displayName
+                    fontSize: 13
+                    // Chip-space position of this label's first glyph.
+                    offsetX: chipRow.x + x
+                    colorAt: fileChip.colorAt
+                }
+
+                Text {
+                    text: fileChip.metaLabel
+                    color: Theme.surfaceVariantText
+                    font.pixelSize: 12
+                }
+
+                HoverIcon {
+                    visible: !fileChip.empty && !bubble.isStreaming
+                    iconName: "save"
+                    iconColor: Theme.surfaceVariantText
+                    // Breathing room so the action group reads as its
+                    // own unit, separated from the meta text.
+                    Layout.leftMargin: 12
+                    onClicked: if (bubble.service)
+                        bubble.service.requestFileSave(seg);
+                }
+
+                HoverIcon {
+                    visible: !fileChip.empty
+                    iconName: "content_copy"
+                    iconColor: Theme.surfaceVariantText
+                    onClicked: Quickshell.execDetached(
+                        ["dms", "cl", "copy", fileChip.code])
+                }
             }
         }
     }
@@ -1841,11 +1972,33 @@ Rectangle {
                     readonly property var seg:
                         (textEntry.segs && index < textEntry.segs.length)
                         ? textEntry.segs[index] : null
-                    Layout.fillWidth: true
+                    // A named fence is a compact chip, not a full-width
+                    // block: it sizes to its content. The ColumnLayout
+                    // spacing is 0, so the chip also carries its own
+                    // vertical margin or it sits flush against the text.
+                    readonly property bool isFileChip: !!(seg
+                        && seg.type === "code"
+                        && FileSave.safeBaseName(seg.name).length > 0)
+                    Layout.fillWidth: !isFileChip
+                    Layout.topMargin: isFileChip ? 8 : 0
+                    Layout.bottomMargin: isFileChip ? 8 : 0
                     sourceComponent:
-                        seg && seg.type === "code" ? codeSegComp : textSegComp
-                    onLoaded: item.seg = Qt.binding(
-                        function () { return segLoader.seg; })
+                        seg && seg.type === "code"
+                            ? (isFileChip ? fileChipComp : codeSegComp)
+                            : textSegComp
+                    onLoaded: {
+                        item.seg = Qt.binding(
+                            function () { return segLoader.seg; });
+                        // The chip sweeps only while its block is the
+                        // last segment of the live message; components
+                        // without a `live` property skip the binding.
+                        if (item.live !== undefined)
+                            item.live = Qt.binding(function () {
+                                return bubble.isStreaming && index ===
+                                    (textEntry.segs
+                                     ? textEntry.segs.length - 1 : -1);
+                            });
+                    }
                 }
             }
         }

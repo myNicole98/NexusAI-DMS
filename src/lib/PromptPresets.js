@@ -48,14 +48,16 @@ function narrationInstruction() {
         + "reasoning inside them, and do not use them inside code blocks.";
 }
 
-// The harness offers to save any code block as a file, taking the name from
-// the fence info line. Appended to every request — it is ~25 tokens and
-// only changes behaviour when the model means a file, which is exactly when
-// a bare language leaves the user typing the name into a picker.
+// The harness turns a NAMED fence into a file chip (sweep while streaming,
+// save/copy/view once settled), so the rule is sharpened: complete keepable
+// files get named, illustrative code never does. Appended to every request —
+// ~60 tokens, and only changes behaviour when the model means a file.
 function fileNamingInstruction() {
-    return "If a code block is a file the user should save, put that file's name on\n"
-        + "the opening fence line after the language (```python main.py). Blocks\n"
-        + "that are only illustrations stay language-only.";
+    return "A code block that is a complete file the user should run or keep gets\n"
+        + "that file's name on the opening fence line after the language\n"
+        + "```python main.py — the harness turns it into a saveable file card.\n"
+        + "Code that illustrates a concept inside an explanation stays\n"
+        + "language-only and is never named.";
 }
 
 // The system prompt as it should reach the provider: the user's own text

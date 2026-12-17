@@ -806,6 +806,13 @@ Item {
                 saveBrowserLoader.item.close();
             }
         }
+        // The file viewer rides the same request-on-service shape as the
+        // save picker; the viewer is display-only.
+        function onPendingViewerChanged() {
+            var req = chat.service ? chat.service.pendingViewer : null;
+            if (req) fileViewer.open(req);
+            else fileViewer.close();
+        }
     }
 
     // Hover tooltips for the composer-bar chips: comic-bubble popups
@@ -855,5 +862,16 @@ Item {
         }
         service: chat.service
         onDismissRequested: chat.state = "chat"
+    }
+
+    // File viewer for the file chips: declared after the settings view so
+    // it layers above it. Overlay, not a state — the approval-forced
+    // "chat" transition must not fight it. Not a layout child (a
+    // ColumnLayout item would spend spacing while idle).
+    FileViewer {
+        id: fileViewer
+        anchors.fill: parent
+        service: chat.service
+        onCloseRequested: if (chat.service) chat.service.closeFileViewer()
     }
 }

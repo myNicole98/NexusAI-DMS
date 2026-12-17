@@ -60,6 +60,14 @@ function saveNameFor(seg) {
     return "snippet." + (LANG_EXT[lang] || "txt");
 }
 
+// Raw line count for display (the file chip's meta line). Counts exactly
+// what it is given — splitCodeSegments already strips one trailing newline,
+// so there is no drift to absorb here. Empty → 0.
+function lineCount(code) {
+    var s = String(code === null || code === undefined ? "" : code);
+    return s.length === 0 ? 0 : s.split("\n").length;
+}
+
 // The bytes to write: the code verbatim with exactly one trailing
 // newline (POSIX text files end with a line terminator), LF-normalised so
 // a block that arrived with CRLF doesn't seed one. Empty code → empty file.

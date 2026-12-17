@@ -160,6 +160,9 @@ Item {
     property var pendingSave: null
     // One-line result row above the composer (saved / refused / failed).
     property string saveHint: ""
+    // {name, code, lang} while the in-panel file viewer is open; null
+    // otherwise. Display-only — nothing is written from the viewer.
+    property var pendingViewer: null
 
     property bool modelsRefreshing: false
 
@@ -1315,6 +1318,8 @@ Item {
         // A save request belongs to the conversation it came from; never
         // leave a picker primed against a chat that is being swapped out.
         pendingSave = null;
+        // The viewer shows code from the chat being torn down; close it.
+        pendingViewer = null;
         nativeTools.abortAll();
     }
 
@@ -1351,6 +1356,22 @@ Item {
     // The user walked away from the picker: nothing was written.
     function cancelFileSave() {
         pendingSave = null;
+    }
+
+    // A settled code segment from a file chip ({name, code, lang}).
+    // Display-only: no picker, no write — the viewer just shows it.
+    // Chips never call this while the block is live or empty; the
+    // guard is belt-and-braces.
+    function requestFileView(seg) {
+        var name = FileSave.safeBaseName(seg && seg.name);
+        var code = seg && seg.code !== undefined ? String(seg.code) : "";
+        if (name.length === 0 || code.length === 0) return;
+        pendingViewer = { name: name, code: code,
+                          lang: (seg && seg.lang) || "" };
+    }
+
+    function closeFileViewer() {
+        pendingViewer = null;
     }
 
     function _showSaveHint(msg) {
